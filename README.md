@@ -70,3 +70,10 @@ credentials.yml for Google Sheets access (OAuth2)
 📝 License
 MIT License
 
+
+## 📌 Next Steps
+
+1. **Expand category mapping for SimpleFIN data.** SimpleFIN rows have no bank category, so they rely on `by_description` rules in `category_map.yml`. Add rules for the merchants that still come through as `Uncategorized`.
+2. **Ingest bank accounts.** SimpleFIN also returns the Rockland Trust checking, savings, and home equity accounts. Add code to process them (they are not part of `data/` or the card profiles).
+3. **Clean up the legacy `data/` folder.** Consolidate overlapping downloads, use consistent file names, and remove closed-card clutter.
+4. **Activate the weekly SimpleFIN job.** Copy `bin/com.user.simplefin-weekly.plist` to `~/Library/LaunchAgents/`, load it with `launchctl bootstrap`, and check `~/.simplefin/job.log` after the first run.

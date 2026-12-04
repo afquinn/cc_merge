@@ -8,7 +8,7 @@
     <key>ProgramArguments</key>
     <array>
         <string>/usr/bin/python3</string>
-        <string>/Users/test/bin/simplefin_weekly.py</string>
+        <string>/Users/test/Documents/cc_merge/simplefin_weekly.py</string>
         <string>fetch</string>
     </array>
 

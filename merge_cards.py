@@ -10,6 +10,7 @@ import numpy
 import openpyxl
 import warnings
 
+SIMPLEFIN_DIR = "./SimpleFin_Imports"
 
 def ingest_all_files(folder_path):
     """Find all CSV and XLSX files in a folder."""
@@ -272,9 +273,14 @@ def merge_csvs_for_card(card_config, tracked_year):
         df["Card Owner"] = card_info["owner"]
         df["Source File"] = os.path.basename(file)
 
+        # Post Date is kept only to match against SimpleFIN rows; dropped before saving
+        if "Post Date" in df.columns:
+            df["Post Date"] = pd.to_datetime(df["Post Date"].astype(str).str.strip(), errors="coerce").dt.strftime("%Y-%m-%d")
+        else:
+            df["Post Date"] = df["Date"]
 
         # Select and order normalized columns
-        normalized = df[["Date", "Description", "Amount", "Category", "Card", "Card Owner", "Source File"]]
+        normalized = df[["Date", "Description", "Amount", "Category", "Card", "Card Owner", "Source File", "Post Date"]]
 
 
         dfs.append(normalized)
@@ -283,6 +289,10 @@ def merge_csvs_for_card(card_config, tracked_year):
 
     # Deduplicate using Date, Description, Amount
     deduped_df = merged_df.drop_duplicates(subset=["Date", "Description", "Amount"])
+
+    # Fill in anything the legacy statements don't have from SimpleFIN
+    deduped_df = add_simplefin_rows(deduped_df, card_info)
+    deduped_df = deduped_df.drop(columns=["Post Date"])
 
     os.makedirs("merged_output", exist_ok=True)
     output_file = os.path.join("merged_output", f"{card_name}.csv")
@@ -294,6 +304,60 @@ def load_category_map(path="category_map.yml"):
     with open(path, "r") as f:
         full_yaml = yaml.safe_load(f)
         return full_yaml["category_map"]
+
+
+def load_simplefin_rows(card_info):
+    """SimpleFIN transactions for this card, matched on last-4 in the account name, e.g. 'Venture (1755)'."""
+    last4 = str(card_info.get("last-4", "")).strip()
+    files = sorted(glob(os.path.join(SIMPLEFIN_DIR, "*.csv")))
+    if not last4 or not files:
+        return pd.DataFrame()
+
+    dfs = []
+    for file in files:
+        df = pd.read_csv(file, dtype={"account_id": str, "transaction_id": str})
+        df = df[df["account"].astype(str).str.contains(f"({last4})", regex=False)].copy()
+        df["Source File"] = os.path.basename(file)
+        dfs.append(df)
+    sf = pd.concat(dfs, ignore_index=True).drop_duplicates(subset=["account_id", "transaction_id"])
+    if sf.empty:
+        return sf
+
+    # SimpleFIN only gives the posted date. Its amounts are negative for purchases;
+    # flip them to match the normalized legacy rows (purchases positive).
+    posted = pd.to_datetime(sf["date"]).dt.strftime("%Y-%m-%d")
+    out = pd.DataFrame({
+        "Date": posted,
+        "Description": sf["description"].fillna("").astype(str),
+        "Amount": -pd.to_numeric(sf["amount"], errors="coerce"),
+        "Category": "N/A",  # no bank category; falls through to by_description rules
+        "Card": card_info["name"],
+        "Card Owner": card_info["owner"],
+        "Source File": sf["Source File"],
+        "Post Date": posted,
+    })
+    return costco_only(out, card_info)
+
+
+def add_simplefin_rows(legacy_df, card_info):
+    """Append SimpleFIN rows that no legacy row covers.
+
+    Legacy statements win (they have the transaction date and bank category).
+    A SimpleFIN row is a duplicate when a legacy row has the same posted date and
+    amount; each legacy row can cover only one SimpleFIN row, so two identical
+    charges on the same day are both kept.
+    """
+    sf = load_simplefin_rows(card_info)
+    if sf.empty:
+        return legacy_df
+
+    def match_key(df):
+        key = df["Post Date"].astype(str) + "|" + pd.to_numeric(df["Amount"], errors="coerce").round(2).astype(str)
+        return key + "#" + df.groupby(key).cumcount().astype(str)
+
+    new_rows = sf[~match_key(sf).isin(set(match_key(legacy_df)))]
+    print(f"\t🔗 SimpleFIN: {len(sf)} rows for {card_info['name']}, {len(new_rows)} not in statements")
+    return pd.concat([legacy_df, new_rows], ignore_index=True)
 
 
 def clean_description(row):

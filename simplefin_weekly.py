@@ -3,8 +3,12 @@
 
 Usage:
     python3 simplefin_weekly.py setup          # one time: claim token, store access URL in Keychain
+    python3 simplefin_weekly.py setup --token-file path/to/token   # read token from a file
     python3 simplefin_weekly.py fetch          # weekly job (default)
-    python3 simplefin_weekly.py fetch --days 60 --out ~/CC-Imports
+
+The setup token defaults to secrets/simpfinbridge next to this script; if that
+file is missing, setup prompts for the token instead.
+    python3 simplefin_weekly.py fetch --days 60 --out path/to/folder
 
 Standard library only. macOS only (uses the Keychain via the `security` CLI).
 """
@@ -27,7 +31,11 @@ SERVICE = "simplefin-access-url"
 ACCOUNT = "simplefin"
 STATE_DIR = Path.home() / ".simplefin"
 SEEN_FILE = STATE_DIR / "seen.json"
-DEFAULT_OUT = Path.home() / "CC-Imports"
+DEFAULT_OUT = Path(__file__).resolve().parent / "SimpleFin_Imports"
+DEFAULT_TOKEN_FILE = Path(__file__).resolve().parent / "secrets" / "simpfinbridge"
+# SimpleFIN sits behind Cloudflare, which rejects urllib's default
+# "Python-urllib/x.y" User-Agent with a 403.
+USER_AGENT = "simplefin-weekly/1.0"
 DEFAULT_DAYS = 30  # SimpleFIN caps a single request at roughly 90 days
 CSV_FIELDS = ["date", "account", "institution", "description", "amount",
               "currency", "account_id", "transaction_id"]
@@ -82,8 +90,20 @@ def save_seen(seen):
 # --------------------------------------------------------------------------
 # setup: exchange the one-time setup token for an access URL
 # --------------------------------------------------------------------------
-def cmd_setup():
-    token = getpass.getpass("Paste your SimpleFIN setup token (input hidden): ").strip()
+def read_token(token_file):
+    """Setup token from token_file if it exists, otherwise a hidden prompt."""
+    if token_file.is_file():
+        if token_file.stat().st_mode & 0o077:
+            log(f"warning: {token_file} is readable by other users; run: chmod 600 {token_file}")
+        log(f"reading setup token from {token_file}")
+        return token_file.read_text().strip()
+    return getpass.getpass("Paste your SimpleFIN setup token (input hidden): ").strip()
+
+
+def cmd_setup(token_file):
+    token = read_token(token_file)
+    if not token:
+        sys.exit("Setup token is empty.")
     try:
         claim_url = base64.b64decode(token, validate=False).decode("utf-8").strip()
     except Exception:
@@ -91,7 +111,8 @@ def cmd_setup():
     if not claim_url.startswith("https://"):
         sys.exit("Decoded claim URL is not https; refusing to continue.")
 
-    req = urllib.request.Request(claim_url, data=b"", method="POST")
+    req = urllib.request.Request(claim_url, data=b"", method="POST",
+                                 headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             access_url = resp.read().decode("utf-8").strip()
@@ -103,7 +124,8 @@ def cmd_setup():
 
     keychain_set(access_url)
     STATE_DIR.mkdir(mode=0o700, exist_ok=True)
-    print("Access URL stored in your login Keychain. You can discard the setup token.")
+    print("Access URL stored in your login Keychain. The setup token is now spent; "
+          f"you can delete {token_file}.")
 
 
 # --------------------------------------------------------------------------
@@ -118,7 +140,8 @@ def fetch_accounts(access_url, start_epoch):
     url = base + "/accounts?" + urllib.parse.urlencode({"start-date": int(start_epoch)})
 
     auth = base64.b64encode(f"{user}:{pw}".encode()).decode()
-    req = urllib.request.Request(url, headers={"Authorization": f"Basic {auth}"})
+    req = urllib.request.Request(url, headers={"Authorization": f"Basic {auth}",
+                                               "User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
             return json.load(resp)
@@ -213,10 +236,12 @@ def main():
     ap.add_argument("command", nargs="?", default="fetch", choices=["setup", "fetch"])
     ap.add_argument("--days", type=int, default=DEFAULT_DAYS)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN_FILE,
+                    help="setup token file (setup only)")
     args = ap.parse_args()
 
     if args.command == "setup":
-        cmd_setup()
+        cmd_setup(args.token_file.expanduser())
         return
     try:
         cmd_fetch(min(args.days, 90), args.out.expanduser())

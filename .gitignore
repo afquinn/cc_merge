@@ -51,3 +51,6 @@ client_secret.json
 
 # gspread auth tokens
 .gspread_token.json
+
+# SimpleFIN transaction exports (financial data)
+SimpleFin_Imports/
